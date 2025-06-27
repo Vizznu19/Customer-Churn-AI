@@ -8,6 +8,7 @@ import os
 import logging
 from dotenv import load_dotenv
 import openai
+import re
 
 # Load environment variables from .env file
 load_dotenv()
@@ -385,32 +386,62 @@ def chatbot():
     if not user_message:
         return jsonify({'response': "No message provided."}), 400
 
-    def is_customer_id_query(msg):
-        return any(word in msg.lower() for word in ["analyze customer id", "customer id", "customer #", "customer number"])
-
     def extract_customer_id(msg):
-        import re
-        match = re.search(r'(?:customer id|customer #|customer number)\s*(\d+)', msg.lower())
+        # Matches 'customer', optionally followed by 'id' or 'number', then a number
+        match = re.search(r'customer(?:\s*(?:id|number))?\s*(\d+)', msg.lower())
         return match.group(1) if match else None
+
+    def is_customer_id_query(msg):
+        return extract_customer_id(msg) is not None
 
     if is_customer_id_query(user_message):
         customer_id = extract_customer_id(user_message)
         if not customer_id:
             return jsonify({'response': "Please specify a valid customer ID."})
+        try:
+            customer_id_float = float(customer_id)
+        except ValueError:
+            return jsonify({'response': "Invalid customer ID format."})
         with get_db_connection() as conn:
             cursor = conn.cursor()
             cursor.row_factory = dict_factory
-            cursor.execute("SELECT * FROM customers WHERE CAST(CustomerID AS TEXT) = ?", (customer_id,))
+            cursor.execute("SELECT * FROM customers WHERE CAST(CustomerID AS FLOAT) = ?", (customer_id_float,))
             customer = cursor.fetchone()
             if not customer:
                 return jsonify({'response': f"Customer ID {customer_id} not found."})
             processed_data = preprocess_customer(customer)
             churn_probability, churn_factors, churn_strategies = predict_churn(processed_data)
-            response = f"Analysis for Customer ID {customer_id}:\n"
-            response += f"Churn Probability: {churn_probability}%\n"
-            response += f"Top Churn Factors: {', '.join([f'{k} ({v}%)' for k, v in churn_factors.items()])}\n"
-            response += f"Retention Strategies: {churn_strategies['retention_focus']}, {churn_strategies['engagement_strategy']}, {churn_strategies['pricing_optimization']}, {churn_strategies['service_enhancement']}"
-            return jsonify({'response': response})
+            # Build a context string with all customer data
+            customer_context = f"Customer Data: {customer}\nChurn Probability: {churn_probability}%\nChurn Factors: {churn_factors}\nChurn Strategies: {churn_strategies}"
+            # Compose a prompt for the LLM
+            prompt = f"""
+You are an AI assistant for customer retention. Here is the data for customer {customer_id}:
+{customer_context}
+
+User question: {user_message}
+
+Please answer in a clear, concise, and well-formatted manner. Use bullet points or numbered lists where appropriate. Focus on the key factors and provide actionable, data-driven insights directly related to the user's question. Highlight the most important points and avoid unnecessary repetition."
+"""
+            # Call OpenAI LLM
+            try:
+                api_key = os.getenv("OPENAI_API_KEY")
+                if not api_key or api_key == "your-openai-api-key-here":
+                    return jsonify({'response': "OpenAI API key not configured. Please set your OPENAI_API_KEY environment variable or add it to a .env file. See SETUP.md for instructions."}), 500
+
+                client = openai.OpenAI(api_key=api_key)
+                completion = client.chat.completions.create(
+                    model="gpt-3.5-turbo",
+                    messages=[
+                        {"role": "system", "content": "You are an expert in customer churn analytics. Provide actionable, data-driven insights and practical retention strategies."},
+                        {"role": "user", "content": prompt}
+                    ],
+                    max_tokens=350,
+                    temperature=0.7
+                )
+                ai_response = completion.choices[0].message.content
+                return jsonify({'response': ai_response})
+            except Exception as e:
+                return jsonify({'response': f"AI error: {str(e)}"}), 500
 
     with get_db_connection() as conn:
         cursor = conn.cursor()
@@ -438,7 +469,7 @@ AI: """
         completion = client.chat.completions.create(
             model="gpt-3.5-turbo",
             messages=[
-                {"role": "system", "content": "You are an expert in customer churn analytics. Provide actionable, data-driven insights and practical retention strategies."},
+                {"role": "system", "content": "You are an expert in customer churn analytics. Provide actionable, data-driven insights and practical retention strategies.Try to keep the points short and concise preferably in bullet points."},
                 {"role": "user", "content": prompt}
             ],
             max_tokens=350,

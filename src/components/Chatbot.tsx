@@ -3,6 +3,7 @@ import { Bot, MessageCircle, Send, X, Minimize2 } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import chatbotService from '@/services/chatbotService';
+import ReactMarkdown from 'react-markdown';
 
 interface Message {
   id: string;
@@ -94,21 +95,18 @@ const Chatbot: React.FC = () => {
         </button>
       )}
       {open && (
-        <div className="fixed bottom-6 right-6 z-50 w-80 max-w-full bg-white rounded-xl shadow-2xl flex flex-col border border-gray-200">
-          <div className="flex items-center justify-between px-4 py-2 border-b bg-blue-600 text-white rounded-t-xl">
+        <div className="fixed bottom-6 right-6 z-50 w-[480px] max-w-full bg-white rounded-xl shadow-2xl flex flex-col border border-gray-200">
+          <div className="flex items-center justify-between px-4 py-2 border-b bg-blue-600 text-white rounded-t-xl flex-shrink-0 z-10">
             <div className="flex items-center gap-2 font-semibold">
               <Bot className="w-5 h-5" /> AI Chat
             </div>
-            <div className="flex gap-1">
-              <button onClick={() => setOpen(false)} className="hover:bg-blue-700/30 rounded-full p-1"><Minimize2 className="w-4 h-4" /></button>
-              <button onClick={() => setOpen(false)} className="hover:bg-blue-700/30 rounded-full p-1"><X className="w-4 h-4" /></button>
-            </div>
           </div>
-          <div className="flex-1 overflow-y-auto px-3 py-2" style={{ maxHeight: 350 }}>
+          <div className="flex-1 overflow-y-auto px-3 py-2" style={{ maxHeight: 500 }}>
             {messages.map((msg) => (
               <div key={msg.id} className={`my-1 flex ${msg.sender === 'user' ? 'justify-end' : 'justify-start'}`}>
                 <div className={`px-3 py-2 rounded-lg text-sm ${msg.sender === 'user' ? 'bg-blue-100 text-blue-900' : 'bg-gray-100 text-gray-900'}`}>
-                  {msg.isLoading ? <span className="italic text-gray-400">Thinking...</span> : msg.content}
+                  {msg.isLoading ? <span className="italic text-gray-400">Thinking...</span> :
+                    msg.sender === 'bot' ? <ReactMarkdown>{msg.content}</ReactMarkdown> : msg.content}
                 </div>
               </div>
             ))}
@@ -160,6 +158,10 @@ const Chatbot: React.FC = () => {
               <Send className="w-4 h-4" />
             </Button>
           </form>
+          <div className="flex justify-end gap-2 px-3 pb-3">
+            <button onClick={() => setOpen(false)} className="hover:bg-blue-700/30 rounded-full p-2" title="Minimize"><Minimize2 className="w-5 h-5" /></button>
+            <button onClick={() => setOpen(false)} className="hover:bg-blue-700/30 rounded-full p-2" title="Close"><X className="w-5 h-5" /></button>
+          </div>
         </div>
       )}
     </>
