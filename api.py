@@ -9,6 +9,9 @@ import logging
 from dotenv import load_dotenv
 import openai
 import re
+from langchain_openai import OpenAIEmbeddings, ChatOpenAI
+from langchain_chroma import Chroma
+from langchain.chains import RetrievalQA
 
 # Load environment variables from .env file
 load_dotenv()
@@ -24,6 +27,10 @@ DATABASE = 'customer_churn.db'
 
 # Set your OpenAI API key (ensure this is set in your environment)
 openai.api_key = os.getenv("OPENAI_API_KEY")
+
+# Initialize ChromaDB for customer embeddings
+chroma_client = None
+customer_collection = None
 
 def init_db():
     try:
@@ -387,9 +394,19 @@ def chatbot():
         return jsonify({'response': "No message provided."}), 400
 
     def extract_customer_id(msg):
-        # Matches 'customer', optionally followed by 'id' or 'number', then a number
-        match = re.search(r'customer(?:\s*(?:id|number))?\s*(\d+)', msg.lower())
-        return match.group(1) if match else None
+        # Matches various customer ID patterns - only numeric IDs
+        patterns = [
+            r'customer(?:\s*(?:id|number|#))?\s*(\d+(?:\.\d+)?)',  # customer 5, customer id 5.0, customer #5
+            r'analyze\s+customer\s*(\d+(?:\.\d+)?)',  # analyze customer 5
+            r'customer\s*(\d+(?:\.\d+)?)',  # customer 5
+            r'(\d+(?:\.\d+)?)\s*(?:customer|client)',  # 5 customer, 5.0 client
+        ]
+        
+        for pattern in patterns:
+            match = re.search(pattern, msg.lower())
+            if match:
+                return match.group(1)
+        return None
 
     def is_customer_id_query(msg):
         return extract_customer_id(msg) is not None
@@ -398,69 +415,262 @@ def chatbot():
         customer_id = extract_customer_id(user_message)
         if not customer_id:
             return jsonify({'response': "Please specify a valid customer ID."})
+        
+        # Get detailed customer data and churn analysis
         try:
-            customer_id_float = float(customer_id)
-        except ValueError:
-            return jsonify({'response': "Invalid customer ID format."})
+            with get_db_connection() as conn:
+                cursor = conn.cursor()
+                cursor.row_factory = dict_factory
+                # Convert customer_id to float for comparison (same as dashboard)
+                try:
+                    customer_id_float = float(customer_id)
+                except ValueError:
+                    return jsonify({'response': f"Invalid customer ID format: {customer_id}. Please provide a valid number."})
+                
+                cursor.execute("""
+                    SELECT * FROM customers WHERE CAST(CustomerID AS FLOAT) = ?
+                """, (customer_id_float,))
+                customer = cursor.fetchone()
+                
+                if not customer:
+                    return jsonify({'response': f"Customer {customer_id} not found in the database."})
+                
+                # Calculate churn probability and factors using the same logic as dashboard
+                churn_probability, risk_factors, strategies = predict_churn(customer)
+                
+                # Create detailed customer analysis
+                analysis = f"""
+## Customer {customer_id} Analysis
+
+### Customer Profile:
+- **Age**: {customer['Age']} years
+- **Gender**: {customer['Gender']}
+- **Tenure**: {customer['Tenure']} months
+- **Usage Frequency**: {customer['Usage Frequency']} times/month
+- **Support Calls**: {customer['Support Calls']}
+- **Payment Delay**: {customer['Payment Delay']} days
+- **Subscription Type**: {customer['Subscription Type']}
+- **Contract Length**: {customer['Contract Length']}
+- **Total Spend**: ${customer['Total Spend']:.2f}
+- **Last Interaction**: {customer['Last Interaction']} days ago
+- **Payment Method**: {customer.get('PaymentMethod', 'Not specified')}
+
+### Churn Risk Assessment:
+- **Churn Probability**: {churn_probability}%
+
+### Risk Factors Analysis:
+"""
+                
+                for factor, impact in risk_factors.items():
+                    analysis += f"- **{factor}**: {impact}%\n"
+                
+                analysis += f"""
+### Personalized Retention Strategy:
+"""
+                
+                # Generate highly specific recommendations based on actual customer data
+                if churn_probability > 70:
+                    analysis += "**🚨 HIGH RISK CUSTOMER - IMMEDIATE ACTION REQUIRED**\n\n"
+                elif churn_probability > 40:
+                    analysis += "**⚠️ MODERATE RISK CUSTOMER - PREVENTIVE ACTION NEEDED**\n\n"
+                else:
+                    analysis += "**✅ LOW RISK CUSTOMER - MAINTAIN ENGAGEMENT**\n\n"
+                
+                # Specific recommendations based on customer's actual risk factors
+                if 'Usage Frequency Impact' in risk_factors:
+                    current_usage = customer['Usage Frequency']
+                    if current_usage < 3:
+                        analysis += f"**📊 Low Usage Alert**: Customer only uses the service {current_usage} times/month. This is significantly below average and indicates low engagement.\n"
+                        analysis += f"- **Immediate Action**: Schedule a personalized onboarding session to demonstrate value\n"
+                        analysis += f"- **Usage Goal**: Target increasing usage to at least 5-8 times/month\n"
+                        analysis += f"- **Incentive**: Offer a 30-day usage challenge with rewards for increased activity\n\n"
+                
+                if 'Contract Type Risk' in risk_factors:
+                    contract = customer['Contract Length']
+                    if contract == 'Monthly':
+                        analysis += f"**📅 Contract Risk**: Monthly contracts have higher churn rates. Customer is on a {contract} contract.\n"
+                        analysis += f"- **Upgrade Offer**: Propose quarterly/annual contracts with 10-15% discount\n"
+                        analysis += f"- **Loyalty Program**: Introduce tiered benefits for longer commitments\n"
+                        analysis += f"- **Early Renewal**: Offer incentives for early contract renewal\n\n"
+                
+                if 'Payment Method Risk' in risk_factors:
+                    payment_delay = customer['Payment Delay']
+                    if payment_delay > 0:
+                        analysis += f"**💳 Payment Issues**: Customer has {payment_delay} days payment delay.\n"
+                        analysis += f"- **Payment Support**: Offer flexible payment plans or grace periods\n"
+                        analysis += f"- **Auto-pay Setup**: Help set up automatic payments with discount\n"
+                        analysis += f"- **Financial Assistance**: Consider payment plan options\n\n"
+                
+                if 'Support Ticket Volume' in risk_factors:
+                    support_calls = customer['Support Calls']
+                    if support_calls > 2:
+                        analysis += f"**🆘 Support Concerns**: Customer has made {support_calls} support calls, indicating potential service issues.\n"
+                        analysis += f"- **Proactive Support**: Assign dedicated customer success manager\n"
+                        analysis += f"- **Issue Resolution**: Prioritize resolution of outstanding support tickets\n"
+                        analysis += f"- **Service Review**: Conduct satisfaction survey and address concerns\n\n"
+                
+                if 'Tenure Risk' in risk_factors:
+                    tenure = customer['Tenure']
+                    if tenure < 6:
+                        analysis += f"**🆕 New Customer Risk**: Customer has only {tenure} months tenure.\n"
+                        analysis += f"- **Onboarding**: Provide comprehensive welcome program\n"
+                        analysis += f"- **Success Metrics**: Set clear expectations and success milestones\n"
+                        analysis += f"- **Regular Check-ins**: Weekly touchpoints for first 3 months\n\n"
+                
+                if 'Financial Impact' in risk_factors:
+                    monthly_spend = customer['Total Spend'] / max(customer['Tenure'], 1)
+                    if monthly_spend > 100:
+                        analysis += f"**💰 High-Value Customer**: Monthly spend of ${monthly_spend:.2f} indicates premium customer.\n"
+                        analysis += f"- **VIP Treatment**: Offer premium support and dedicated account manager\n"
+                        analysis += f"- **Exclusive Benefits**: Provide early access to new features\n"
+                        analysis += f"- **Custom Solutions**: Explore enterprise-level customization options\n\n"
+                
+                if 'Recent Inactivity' in risk_factors:
+                    last_interaction = customer['Last Interaction']
+                    if last_interaction > 30:
+                        analysis += f"**⏰ Inactivity Alert**: No interaction for {last_interaction} days.\n"
+                        analysis += f"- **Re-engagement Campaign**: Send personalized re-engagement emails\n"
+                        analysis += f"- **Win-back Offer**: Provide special incentives to return\n"
+                        analysis += f"- **Success Story**: Share relevant customer success stories\n\n"
+                
+                # Customer-specific action plan
+                analysis += f"""
+### Action Plan for Customer {customer_id}:
+
+**Priority Level**: {'HIGH' if churn_probability > 70 else 'MEDIUM' if churn_probability > 40 else 'LOW'}
+
+**Next 30 Days**:
+"""
+                
+                if churn_probability > 70:
+                    analysis += f"- **Day 1-3**: Immediate outreach by senior account manager\n"
+                    analysis += f"- **Day 4-7**: Schedule emergency retention call with executive team\n"
+                    analysis += f"- **Day 8-14**: Implement personalized retention package\n"
+                    analysis += f"- **Day 15-30**: Weekly progress reviews and strategy adjustments\n"
+                elif churn_probability > 40:
+                    analysis += f"- **Week 1**: Proactive check-in and value demonstration\n"
+                    analysis += f"- **Week 2**: Present retention incentives and contract options\n"
+                    analysis += f"- **Week 3**: Follow up on implemented strategies\n"
+                    analysis += f"- **Week 4**: Assess progress and adjust approach\n"
+                else:
+                    analysis += f"- **Week 1**: Regular engagement and upselling opportunities\n"
+                    analysis += f"- **Week 2**: Introduce loyalty program and referral incentives\n"
+                    analysis += f"- **Week 3**: Explore premium feature adoption\n"
+                    analysis += f"- **Week 4**: Plan for contract renewal discussions\n"
+                
+                analysis += f"""
+**Success Metrics to Track**:
+- Usage frequency improvement: Target {max(5, customer['Usage Frequency'] + 2)} times/month
+- Support ticket resolution: Reduce to {max(0, customer['Support Calls'] - 1)} calls
+- Engagement score: Increase by 25% within 60 days
+- Contract upgrade: Convert to longer-term contract within 90 days
+
+**Risk Mitigation Timeline**:
+- **Immediate (0-7 days)**: Address critical risk factors
+- **Short-term (8-30 days)**: Implement retention strategies
+- **Medium-term (31-90 days)**: Monitor and optimize approach
+- **Long-term (91+ days)**: Establish sustainable engagement patterns
+"""
+                
+                return jsonify({'response': analysis})
+                
+        except Exception as e:
+            logger.error(f"Customer analysis error: {str(e)}")
+            return jsonify({'response': f"Sorry, I couldn't analyze customer {customer_id}. Please try again."}), 500
+
+    # General queries - use the same data as dashboard
+    try:
         with get_db_connection() as conn:
             cursor = conn.cursor()
             cursor.row_factory = dict_factory
-            cursor.execute("SELECT * FROM customers WHERE CAST(CustomerID AS FLOAT) = ?", (customer_id_float,))
-            customer = cursor.fetchone()
-            if not customer:
-                return jsonify({'response': f"Customer ID {customer_id} not found."})
-            processed_data = preprocess_customer(customer)
-            churn_probability, churn_factors, churn_strategies = predict_churn(processed_data)
-            # Build a context string with all customer data
-            customer_context = f"Customer Data: {customer}\nChurn Probability: {churn_probability}%\nChurn Factors: {churn_factors}\nChurn Strategies: {churn_strategies}"
-            # Compose a prompt for the LLM
-            prompt = f"""
-You are an AI assistant for customer retention. Here is the data for customer {customer_id}:
-{customer_context}
+            
+            # Get comprehensive statistics matching dashboard
+            cursor.execute("SELECT COUNT(*) as total FROM customers")
+            total_customers = cursor.fetchone()['total']
+            
+            cursor.execute("""
+                SELECT 
+                    AVG(Tenure) as avg_tenure, 
+                    AVG([Usage Frequency]) as avg_usage, 
+                    AVG([Support Calls]) as avg_support,
+                    AVG([Total Spend]) as avg_spend,
+                    AVG(Age) as avg_age,
+                    COUNT(CASE WHEN Churn = 1 THEN 1 END) as churned_count,
+                    ROUND(COUNT(CASE WHEN Churn = 1 THEN 1 END) * 100.0 / COUNT(*), 2) as churn_rate
+                FROM customers
+            """)
+            stats = cursor.fetchone()
+            
+            # Get churn factors distribution
+            cursor.execute("""
+                SELECT 
+                    [Contract Length],
+                    COUNT(*) as count,
+                    ROUND(COUNT(CASE WHEN Churn = 1 THEN 1 END) * 100.0 / COUNT(*), 2) as churn_rate
+                FROM customers 
+                GROUP BY [Contract Length]
+                ORDER BY churn_rate DESC
+            """)
+            contract_stats = cursor.fetchall()
+            
+            cursor.execute("""
+                SELECT 
+                    [Subscription Type],
+                    COUNT(*) as count,
+                    ROUND(COUNT(CASE WHEN Churn = 1 THEN 1 END) * 100.0 / COUNT(*), 2) as churn_rate
+                FROM customers 
+                GROUP BY [Subscription Type]
+                ORDER BY churn_rate DESC
+            """)
+            subscription_stats = cursor.fetchall()
+            
+            context = f"""
+Database Overview:
+- Total Customers: {total_customers:,}
+- Average Tenure: {stats['avg_tenure']:.1f} months
+- Average Usage Frequency: {stats['avg_usage']:.1f} times/month
+- Average Support Calls: {stats['avg_support']:.1f}
+- Average Total Spend: ${stats['avg_spend']:.2f}
+- Average Age: {stats['avg_age']:.1f} years
+- Overall Churn Rate: {stats['churn_rate']}%
 
-User question: {user_message}
+Key Insights:
+- {stats['churned_count']:,} customers have churned ({stats['churn_rate']}% of total)
+- {total_customers - stats['churned_count']:,} customers are active ({100 - stats['churn_rate']}% retention rate)
 
-Please answer in a clear, concise, and well-formatted manner. Use bullet points or numbered lists where appropriate. Focus on the key factors and provide actionable, data-driven insights directly related to the user's question. Highlight the most important points and avoid unnecessary repetition."
+Contract Length Analysis:
+{chr(10).join([f"- {row['Contract Length']}: {row['churn_rate']}% churn rate ({row['count']} customers)" for row in contract_stats])}
+
+Subscription Type Analysis:
+{chr(10).join([f"- {row['Subscription Type']}: {row['churn_rate']}% churn rate ({row['count']} customers)" for row in subscription_stats])}
+
+Critical Risk Factors Identified:
+- Monthly contracts show highest churn rates
+- Low usage frequency correlates with increased churn
+- High support call volume indicates service dissatisfaction
+- Payment delays are strong churn predictors
+- New customers (0-6 months) are most vulnerable
+- High-value customers need special attention
+
+Recommended Actions:
+- Focus retention efforts on monthly contract customers
+- Implement usage improvement programs for low-engagement users
+- Enhance support quality to reduce ticket volume
+- Offer flexible payment options for delayed payments
+- Provide intensive onboarding for new customers
+- Develop VIP programs for high-value customers
 """
-            # Call OpenAI LLM
-            try:
-                api_key = os.getenv("OPENAI_API_KEY")
-                if not api_key or api_key == "your-openai-api-key-here":
-                    return jsonify({'response': "OpenAI API key not configured. Please set your OPENAI_API_KEY environment variable or add it to a .env file. See SETUP.md for instructions."}), 500
 
-                client = openai.OpenAI(api_key=api_key)
-                completion = client.chat.completions.create(
-                    model="gpt-3.5-turbo",
-                    messages=[
-                        {"role": "system", "content": "You are an expert in customer churn analytics. Provide actionable, data-driven insights and practical retention strategies."},
-                        {"role": "user", "content": prompt}
-                    ],
-                    max_tokens=350,
-                    temperature=0.7
-                )
-                ai_response = completion.choices[0].message.content
-                return jsonify({'response': ai_response})
-            except Exception as e:
-                return jsonify({'response': f"AI error: {str(e)}"}), 500
-
-    with get_db_connection() as conn:
-        cursor = conn.cursor()
-        cursor.row_factory = dict_factory
-        cursor.execute("SELECT COUNT(*) as total FROM customers")
-        total_customers = cursor.fetchone()['total']
-        cursor.execute("SELECT AVG(Tenure) as avg_tenure, AVG([Usage Frequency]) as avg_usage, AVG([Support Calls]) as avg_support FROM customers")
-        stats = cursor.fetchone()
-        context = f"There are {total_customers} customers. Average tenure: {stats['avg_tenure']:.1f} months. Average usage frequency: {stats['avg_usage']:.1f}. Average support calls: {stats['avg_support']:.1f}."
-
-    prompt = f"""
+        prompt = f"""
 You are an AI assistant for a customer churn dashboard. Use the following context from the customer database to answer user questions about churn, risk factors, and retention strategies. Be actionable and insightful.
 
 Context: {context}
 
-User: {user_message}
-AI: """
-    try:
-        # Use the new OpenAI API format
+User Question: {user_message}
+
+Provide a comprehensive, data-driven response with specific insights and actionable recommendations. Use bullet points for clarity.
+"""
+        
         api_key = os.getenv("OPENAI_API_KEY")
         if not api_key or api_key == "your-openai-api-key-here":
             return jsonify({'response': "OpenAI API key not configured. Please set your OPENAI_API_KEY environment variable or add it to a .env file. See SETUP.md for instructions."}), 500
@@ -469,16 +679,18 @@ AI: """
         completion = client.chat.completions.create(
             model="gpt-3.5-turbo",
             messages=[
-                {"role": "system", "content": "You are an expert in customer churn analytics. Provide actionable, data-driven insights and practical retention strategies.Try to keep the points short and concise preferably in bullet points."},
+                {"role": "system", "content": "You are an expert in customer churn analytics. Provide actionable, data-driven insights and practical retention strategies. Use the provided data to give specific, accurate responses. Format responses with clear sections and bullet points."},
                 {"role": "user", "content": prompt}
             ],
-            max_tokens=350,
+            max_tokens=800,
             temperature=0.7
         )
         ai_response = completion.choices[0].message.content
         return jsonify({'response': ai_response})
+        
     except Exception as e:
-        return jsonify({'response': f"AI error: {str(e)}"}), 500
+        logger.error(f"General query error: {str(e)}")
+        return jsonify({'response': f"Sorry, I couldn't process your request. Please try again."}), 500
 
 @app.route('/api/customers/sample', methods=['GET'])
 def get_sample_customers():
@@ -493,5 +705,73 @@ def get_sample_customers():
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
+# Function to create a text representation of a customer for embedding
+def customer_to_text(customer):
+    # Calculate churn probability and factors
+    churn_probability, risk_factors, strategies = predict_churn(customer)
+    
+    # Create comprehensive customer description
+    text = f"""
+Customer ID: {customer['CustomerID']}
+Age: {customer['Age']} years
+Gender: {customer['Gender']}
+Tenure: {customer['Tenure']} months
+Usage Frequency: {customer['Usage Frequency']} times/month
+Support Calls: {customer['Support Calls']}
+Payment Delay: {customer['Payment Delay']} days
+Subscription Type: {customer['Subscription Type']}
+Contract Length: {customer['Contract Length']}
+Total Spend: ${customer['Total Spend']:.2f}
+Last Interaction: {customer['Last Interaction']} days ago
+Payment Method: {customer.get('PaymentMethod', 'Not specified')}
+
+Churn Analysis:
+- Churn Probability: {churn_probability}%
+- Risk Factors: {', '.join([f"{factor} ({impact}%)" for factor, impact in risk_factors.items()])}
+- Retention Focus: {strategies['retention_focus']}
+- Engagement Strategy: {strategies['engagement_strategy']}
+- Pricing Optimization: {strategies['pricing_optimization']}
+- Service Enhancement: {strategies['service_enhancement']}
+"""
+    return text
+
+# Initialize ChromaDB and embed only the first 10 customers at startup
+def init_chromadb():
+    global chroma_client, customer_collection
+    try:
+        # Initialize embeddings
+        embeddings = OpenAIEmbeddings(openai_api_key=os.getenv("OPENAI_API_KEY"))
+        
+        # Initialize ChromaDB
+        chroma_client = Chroma(
+            collection_name="customers",
+            embedding_function=embeddings,
+            persist_directory="./chroma_db"
+        )
+        
+        # Load only the first 10 customers from the database
+        with get_db_connection() as conn:
+            cursor = conn.cursor()
+            cursor.row_factory = dict_factory
+            cursor.execute("SELECT * FROM customers LIMIT 10")
+            customers = cursor.fetchall()
+            if customers:
+                docs = [customer_to_text(c) for c in customers]
+                ids = [str(c['CustomerID']) for c in customers]
+                chroma_client.add_texts(texts=docs, ids=ids)
+                logger.info(f"Added {len(customers)} customers to ChromaDB")
+        
+        customer_collection = chroma_client
+        logger.info("ChromaDB initialized successfully")
+    except Exception as e:
+        logger.error(f"Error initializing ChromaDB: {str(e)}")
+        # Continue without ChromaDB if there's an error
+        customer_collection = None
+
+# Call ChromaDB initialization at startup
+init_chromadb()
+
 if __name__ == '__main__':
     app.run(debug=True, port=5000)
+
+

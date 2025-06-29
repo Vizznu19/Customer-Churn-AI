@@ -40,3 +40,64 @@
 .read-the-docs {
   color: #888;
 }
+
+/* Chatbot Markdown Styles */
+.chatbot-markdown {
+  text-align: left;
+  line-height: 1.5;
+}
+
+.chatbot-markdown h1,
+.chatbot-markdown h2,
+.chatbot-markdown h3,
+.chatbot-markdown h4,
+.chatbot-markdown h5,
+.chatbot-markdown h6 {
+  color: #1f2937 !important; /* Dark gray color */
+  font-weight: bold;
+  margin-top: 0.75rem;
+  margin-bottom: 0.5rem;
+  line-height: 1.3;
+}
+
+.chatbot-markdown h1 {
+  font-size: 1.25rem;
+  border-bottom: 2px solid #e5e7eb;
+  padding-bottom: 0.25rem;
+}
+
+.chatbot-markdown h2 {
+  font-size: 1.125rem;
+  color: #374151 !important;
+}
+
+.chatbot-markdown h3 {
+  font-size: 1rem;
+  color: #4b5563 !important;
+}
+
+.chatbot-markdown p {
+  margin-bottom: 0.75rem;
+  color: #374151;
+}
+
+.chatbot-markdown ul,
+.chatbot-markdown ol {
+  margin-left: 1rem;
+  margin-bottom: 0.75rem;
+}
+
+.chatbot-markdown li {
+  margin-bottom: 0.25rem;
+  color: #374151;
+}
+
+.chatbot-markdown strong {
+  font-weight: 600;
+  color: #1f2937;
+}
+
+.chatbot-markdown em {
+  font-style: italic;
+  color: #6b7280;
+}

@@ -1,7 +1,9 @@
-flask==2.3.3
-flask-cors==4.0.0
-pandas==2.0.3
-numpy==1.24.3
-openai==1.88.0
-python-dotenv==1.0.0
-sqlite3 
+flask>=2.3.3
+flask-cors>=4.0.0
+pandas>=2.1.0
+numpy>=1.26.0
+openai>=1.88.0
+python-dotenv>=1.0.0
+langchain>=0.1.0
+langchain_openai>=0.1.0
+chromadb>=0.4.0 

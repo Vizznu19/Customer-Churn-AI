@@ -106,7 +106,26 @@ const Chatbot: React.FC = () => {
               <div key={msg.id} className={`my-1 flex ${msg.sender === 'user' ? 'justify-end' : 'justify-start'}`}>
                 <div className={`px-3 py-2 rounded-lg text-sm ${msg.sender === 'user' ? 'bg-blue-100 text-blue-900' : 'bg-gray-100 text-gray-900'}`}>
                   {msg.isLoading ? <span className="italic text-gray-400">Thinking...</span> :
-                    msg.sender === 'bot' ? <ReactMarkdown>{msg.content}</ReactMarkdown> : msg.content}
+                    msg.sender === 'bot' ? (
+                      <div className="chatbot-markdown">
+                        <ReactMarkdown
+                          components={{
+                            h1: ({children}) => <h1 className="text-xl font-bold text-gray-900 mb-2 mt-3">{children}</h1>,
+                            h2: ({children}) => <h2 className="text-lg font-bold text-gray-900 mb-2 mt-3">{children}</h2>,
+                            h3: ({children}) => <h3 className="text-base font-bold text-gray-900 mb-2 mt-2">{children}</h3>,
+                            h4: ({children}) => <h4 className="text-sm font-bold text-gray-900 mb-1 mt-2">{children}</h4>,
+                            p: ({children}) => <p className="text-gray-700 mb-2">{children}</p>,
+                            ul: ({children}) => <ul className="list-disc list-inside text-gray-700 mb-2 space-y-1">{children}</ul>,
+                            ol: ({children}) => <ol className="list-decimal list-inside text-gray-700 mb-2 space-y-1">{children}</ol>,
+                            li: ({children}) => <li className="text-gray-700">{children}</li>,
+                            strong: ({children}) => <strong className="font-bold text-gray-900">{children}</strong>,
+                            em: ({children}) => <em className="italic text-gray-700">{children}</em>,
+                          }}
+                        >
+                          {msg.content}
+                        </ReactMarkdown>
+                      </div>
+                    ) : msg.content}
                 </div>
               </div>
             ))}
